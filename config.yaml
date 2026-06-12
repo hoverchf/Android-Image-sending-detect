@@ -1,0 +1,46 @@
+video:
+  path: D:/TRAE_Agent/video/Screen_Recording_20260603_160325.mp4
+  fps: 23.8
+# ROI/模板标定时的参考帧分辨率（与标定视频一致）
+reference_frame:
+  width: 1080
+  height: 2364
+sampling:
+  fps: 5
+  refine_fps: 10
+  refine_window: 2.0
+references:
+  t0_before: references/T0_before.jpg
+  t0_after: references/T0_after.jpg
+  t4_after: references/T4_after.jpg
+  roi_t0_before: references/roi_t0_before.jpg
+  roi_t0_after: references/roi_t0_after.jpg
+  gray_arrow: references/arrow_from_t4.jpg
+t0:
+  search_roi:
+  - 906
+  - 2090
+  - 180
+  - 172
+  template_threshold: 0.6
+  diff_threshold: 0.05
+t4:
+  message_roi:
+  - 206
+  - 806
+  - 119
+  - 142
+  ssim_threshold: 0.10
+  confirm_frames: 3
+timestamp:
+  roi:
+  - 320
+  - 105
+  - 400
+  - 70
+  format: HH:MM:SS:MS
+output:
+  dir: D:/TRAE_Agent/video/output
+  frames_dir: D:/TRAE_Agent/video/output/frames
+  result_csv: D:/TRAE_Agent/video/output/results.csv
+  debug: true

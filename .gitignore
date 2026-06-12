@@ -1,0 +1,67 @@
+# Output files
+output/
+*.mp4
+*.mov
+*.mkv
+*.avi
+*.jpg
+!references/*.jpg
+
+# Debug files
+*_debug.jpg
+roi_debug.jpg
+t0_roi_debug.jpg
+t4_roi_debug.jpg
+t4_new_roi_debug.jpg
+t4_roi_expanded.jpg
+timestamp_debug.jpg
+timestamp_final_debug.jpg
+timestamp_green_border.jpg
+timestamp_ref_debug.jpg
+timestamp_roi_debug.jpg
+timestamp_top_debug.jpg
+top_analysis.jpg
+recents_debug.jpg
+test_frame.jpg
+t4_box_*.jpg
+
+# Analysis scripts (keep only detect.py and config.yaml)
+analyze_*.py
+auto_calibrate.py
+calibrate.py
+detect_t4_new.py
+detect_timestamp*.py
+find_recents.py
+fix_t4_roi.py
+read_timestamp_new.py
+visualize_*.py
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+
+# PyInstaller
+build/
+dist/
+*.spec
+
+# Local analysis outputs
+output/
+debug_*_run/
+debug_old_video_run/
+debug_new_video_run/
+Screen_Recording_*_2026*/
+Screenrecording_*_2026*/
+
+# Debug / scratch scripts and logs
+debug_*.py
+check_edges.py
+extract_arrow*.py
+save_frames.py
+*.log
+
+# Release folder: track README; binaries built locally
+release/*.exe
+release/config.yaml
+release/references/
