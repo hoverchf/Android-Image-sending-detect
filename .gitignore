@@ -5,7 +5,8 @@ output/
 *.mkv
 *.avi
 *.jpg
-!references/*.jpg
+!references/mtk/**
+!references/qualcomm/**
 
 # Debug files
 *_debug.jpg
@@ -36,6 +37,15 @@ fix_t4_roi.py
 read_timestamp_new.py
 visualize_*.py
 
+# Debug / scratch scripts and logs
+_debug_*.py
+_diag_*.py
+debug_*.py
+check_edges.py
+extract_arrow*.py
+save_frames.py
+*.log
+
 # Python
 __pycache__/
 *.pyc
@@ -47,21 +57,16 @@ dist/
 *.spec
 
 # Local analysis outputs
-output/
 debug_*_run/
 debug_old_video_run/
 debug_new_video_run/
 Screen_Recording_*_2026*/
 Screenrecording_*_2026*/
 
-# Debug / scratch scripts and logs
-debug_*.py
-check_edges.py
-extract_arrow*.py
-save_frames.py
-*.log
+# Calibration sample videos and batch results (local only)
+calibration/MTK/
+calibration/Qual/
+calibration/results/
 
-# Release folder: track README; binaries built locally
+# Release folder: track config/references; exe built locally
 release/*.exe
-release/config.yaml
-release/references/

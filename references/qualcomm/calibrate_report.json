@@ -1,0 +1,66 @@
+{
+  "platform": "qualcomm",
+  "source_dir": "D:\\TRAE_Agent\\video\\references\\qualcomm",
+  "reference_frame": {
+    "width": 1084,
+    "height": 2364
+  },
+  "annotations": {
+    "t0_before": [
+      911,
+      2087,
+      173,
+      165
+    ],
+    "t0_after": [
+      901,
+      2090,
+      178,
+      167
+    ],
+    "t4_after": [
+      208,
+      1561,
+      119,
+      124
+    ],
+    "t4_before": [
+      333,
+      1159,
+      702,
+      927
+    ]
+  },
+  "outputs": {
+    "roi_t0_before": "D:\\TRAE_Agent\\video\\references\\qualcomm\\roi_t0_before.jpg",
+    "roi_t0_after": "D:\\TRAE_Agent\\video\\references\\qualcomm\\roi_t0_after.jpg",
+    "arrow_from_t4": "D:\\TRAE_Agent\\video\\references\\qualcomm\\arrow_from_t4.jpg",
+    "calibrate_preview": "D:\\TRAE_Agent\\video\\references\\qualcomm\\calibrate_preview.jpg",
+    "calibrate_preview_t4_before": "D:\\TRAE_Agent\\video\\references\\qualcomm\\calibrate_preview_t4_before.jpg"
+  },
+  "template_sizes": {
+    "roi_t0_before": [
+      160,
+      153
+    ],
+    "roi_t0_after": [
+      166,
+      155
+    ],
+    "arrow_from_t4": [
+      104,
+      99
+    ]
+  },
+  "t0_search_roi": [
+    908,
+    2087,
+    176,
+    164
+  ],
+  "validation": {
+    "t0_before_self_match": 0.9997478723526001,
+    "t0_after_self_match": 0.9998541474342346,
+    "t4_arrow_self_match": 0.9968989491462708
+  }
+}

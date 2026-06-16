@@ -4,6 +4,42 @@
 
 ---
 
+## v2.9.0（双平台基线）— 2026-06-16
+
+**状态：** 当前正式发布基线
+
+### 概述
+
+MTK 与 Qualcomm 检测逻辑完全分离；两平台各自标定 reference 与 profile，批量回归 **MTK 79/79、Qualcomm 38/38**。
+
+### 新增
+
+- **`platforms/mtk.py` / `platforms/qualcomm.py`**：独立 T4 引擎，由 `detect.py` 委托调用
+- **`references/mtk/`、`references/qualcomm/`**：分平台 profile、模板与标定报告
+- **`calibrate_mtk.py` / `calibrate_qualcomm.py`**：红框样图 → ROI/箭头模板/profile（与 MTK 同流程）
+- **`_run_mtk_batch.py` / `_run_qual_batch.py`**：分平台批量回归
+- **`config.yaml` → `platform_profiles`**：按分辨率自动选择平台 profile
+
+### MTK（`platforms/mtk.py`）
+
+- 固定箭头 ROI + upload 遮罩感知
+- 多路径 T4 确认（Path A–I）、phantom flatline 抑制
+- 20s T4 搜索窗口
+- 校准样片 **79/79**
+
+### Qualcomm（`platforms/qualcomm.py`）
+
+- 气泡区箭头匹配 + 转圈稳定；底部错位 `img_rect` 修正
+- 固定 ROI + bubble 双通道；jump 确认；20s 搜索
+- 新标定参考图（`calibrate_qualcomm.py`）
+- 校准样片 **38/38**（较 v2.8.3 的 33/38 提升）
+
+### 文档
+
+- `docs/RELEASE_v2.9.0.md` — 本版本发布说明
+
+---
+
 ## v2.0（里程碑）— 2026-06-12
 
 **Git 标签：** `v2.0`  
@@ -102,5 +138,6 @@
 
 | 版本 | 标签 | 最后更新日期 | 入口 |
 |------|------|--------------|------|
-| v1.0 | `v1.0` | 2026-06-11 | CLI `detect.py` |
+| **v2.9.0** | — | **2026-06-16** | **双平台 CLI/GUI；MTK 79/79、Qual 38/38** |
 | v2.0 | `v2.0` | 2026-06-12 | GUI `app.py` / `release/WhatsAppImageSendDetector.exe` |
+| v1.0 | `v1.0` | 2026-06-11 | CLI `detect.py` |

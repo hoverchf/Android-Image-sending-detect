@@ -1,0 +1,66 @@
+{
+  "platform": "mtk",
+  "source_dir": "D:\\TRAE_Agent\\video\\references\\mtk",
+  "reference_frame": {
+    "width": 721,
+    "height": 1564
+  },
+  "annotations": {
+    "t0_before": [
+      612,
+      1380,
+      109,
+      107
+    ],
+    "t0_after": [
+      608,
+      1382,
+      111,
+      110
+    ],
+    "t4_after": [
+      136,
+      1032,
+      89,
+      87
+    ],
+    "t4_before": [
+      219,
+      766,
+      476,
+      622
+    ]
+  },
+  "outputs": {
+    "roi_t0_before": "D:\\TRAE_Agent\\video\\references\\mtk\\roi_t0_before.jpg",
+    "roi_t0_after": "D:\\TRAE_Agent\\video\\references\\mtk\\roi_t0_after.jpg",
+    "arrow_from_t4": "D:\\TRAE_Agent\\video\\references\\mtk\\arrow_from_t4.jpg",
+    "calibrate_preview": "D:\\TRAE_Agent\\video\\references\\mtk\\calibrate_preview.jpg",
+    "calibrate_preview_t4_before": "D:\\TRAE_Agent\\video\\references\\mtk\\calibrate_preview_t4_before.jpg"
+  },
+  "template_sizes": {
+    "roi_t0_before": [
+      96,
+      94
+    ],
+    "roi_t0_after": [
+      97,
+      97
+    ],
+    "arrow_from_t4": [
+      76,
+      66
+    ]
+  },
+  "t0_search_roi": [
+    612,
+    1380,
+    108,
+    106
+  ],
+  "validation": {
+    "t0_before_self_match": 0.9995222687721252,
+    "t0_after_self_match": 0.9996974468231201,
+    "t4_arrow_self_match": 0.9939637184143066
+  }
+}

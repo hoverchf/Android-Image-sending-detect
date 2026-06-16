@@ -1,0 +1,42 @@
+platform: qualcomm
+label: Qualcomm (1084×2364)
+reference_frame:
+  width: 1084
+  height: 2364
+references:
+  roi_t0_before: references/qualcomm/roi_t0_before.jpg
+  roi_t0_after: references/qualcomm/roi_t0_after.jpg
+  gray_arrow: references/qualcomm/arrow_from_t4.jpg
+t0:
+  search_roi:
+  - 908
+  - 2087
+  - 176
+  - 164
+  template_threshold: 0.6
+  diff_threshold: 0.05
+t4:
+  arrow_roi:
+  - 208
+  - 1561
+  - 119
+  - 124
+  arrow_match_threshold: 0.55
+  ssim_threshold: 0.1
+  confirm_frames: 3
+  bubble_roi:
+  - 333
+  - 1159
+  - 702
+  - 927
+timestamp:
+  roi:
+  - 320
+  - 105
+  - 400
+  - 70
+  format: HH:MM:SS:MS
+notes:
+- 由 calibrate_qualcomm.py 从红框标注样图自动生成
+- T4 检测逻辑见 platforms/qualcomm.py（气泡区箭头 + 转圈稳定）
+- t4_before.jpg 红框为气泡参考，写入 bubble_roi

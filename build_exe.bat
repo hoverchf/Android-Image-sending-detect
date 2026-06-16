@@ -16,13 +16,15 @@ py -m PyInstaller ^
   --name WhatsAppImageSendDetector ^
   --add-data "config.yaml;." ^
   --add-data "references;references" ^
+  --hidden-import platforms ^
+  --hidden-import platforms.mtk ^
+  --hidden-import platforms.qualcomm ^
   app.py
 if errorlevel 1 goto :error
 
 echo [3/3] Copying to release folder...
 if not exist release mkdir release
 copy /Y dist\WhatsAppImageSendDetector.exe release\
-copy /Y config.yaml release\
 xcopy /E /I /Y references release\references
 echo Done.
 echo EXE: %CD%\release\WhatsAppImageSendDetector.exe

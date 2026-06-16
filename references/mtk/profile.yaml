@@ -1,0 +1,32 @@
+platform: mtk
+label: MTK / VIVO Y51 (721x1564)
+reference_frame:
+  width: 721
+  height: 1564
+references:
+  roi_t0_before: references/mtk/roi_t0_before.jpg
+  roi_t0_after: references/mtk/roi_t0_after.jpg
+  gray_arrow: references/mtk/arrow_from_t4.jpg
+t0:
+  search_roi:
+  - 612
+  - 1380
+  - 108
+  - 106
+  template_threshold: 0.6
+  diff_threshold: 0.05
+t4:
+  arrow_roi:
+  - 136
+  - 1032
+  - 89
+  - 87
+  arrow_match_threshold: 0.5
+  bubble_roi:
+  - 219
+  - 766
+  - 476
+  - 622
+notes:
+- 由 calibrate_mtk.py 从红框标注样图自动生成
+- t4_before.jpg 红框为气泡参考，写入 bubble_roi

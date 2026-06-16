@@ -1,10 +1,6 @@
 video:
   path: D:/TRAE_Agent/video/Screen_Recording_20260603_160325.mp4
   fps: 23.8
-# ROI/模板标定时的参考帧分辨率（与标定视频一致）
-reference_frame:
-  width: 1080
-  height: 2364
 sampling:
   fps: 5
   refine_fps: 10
@@ -44,3 +40,8 @@ output:
   frames_dir: D:/TRAE_Agent/video/output/frames
   result_csv: D:/TRAE_Agent/video/output/results.csv
   debug: true
+platform_profiles:
+  qualcomm:
+    profile_path: references/qualcomm/profile.yaml
+  mtk:
+    profile_path: references/mtk/profile.yaml

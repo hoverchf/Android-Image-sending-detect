@@ -8,6 +8,7 @@ import json
 import numpy as np
 import yaml
 import csv
+import copy
 import subprocess
 import os
 import sys
@@ -19,6 +20,8 @@ from datetime import datetime
 from pathlib import Path
 from dataclasses import dataclass
 from typing import Optional
+
+from platforms import PLATFORM_MTK, PLATFORM_QUALCOMM, create_platform_engine
 
 # 配置 Tesseract 路径
 import pytesseract
@@ -59,7 +62,7 @@ def resolve_ffprobe_command() -> str:
 FFPROBE_CMD = resolve_ffprobe_command()
 pytesseract.pytesseract.tesseract_cmd = TESSERACT_CMD
 
-VERSION = "2.0"
+VERSION = "2.9.0"
 
 
 @dataclass
@@ -306,6 +309,91 @@ def resolve_analysis_time_range(
     return AnalysisTimeRange(start_s, end_s, start_display, end_display)
 
 
+PLATFORM_LABELS = {
+    PLATFORM_QUALCOMM: 'Qualcomm (1080×2364)',
+    PLATFORM_MTK: 'MTK / VIVO (720×1570)',
+}
+
+
+def _read_profile_reference_frame(config_dir: Path, profile_entry: dict) -> tuple[Optional[int], Optional[int]]:
+    ref = profile_entry.get('reference_frame') or {}
+    width = ref.get('width')
+    height = ref.get('height')
+    if width and height:
+        return int(width), int(height)
+    profile_path = profile_entry.get('profile_path')
+    if not profile_path:
+        return None, None
+    path = config_dir / profile_path
+    if not path.exists():
+        return None, None
+    with open(path, encoding='utf-8') as f:
+        data = yaml.safe_load(f) or {}
+    ref = data.get('reference_frame') or {}
+    width = ref.get('width')
+    height = ref.get('height')
+    if width and height:
+        return int(width), int(height)
+    return None, None
+
+
+def guess_platform_from_video(
+    video_info: dict,
+    video_path: Optional[str] = None,
+    cfg: Optional[dict] = None,
+    config_dir: Optional[Path] = None,
+) -> str:
+    """根据分辨率与路径启发式推断平台 profile。"""
+    cfg = cfg or {}
+    config_dir = config_dir or Path('.')
+    width = video_info.get('width')
+    height = video_info.get('height')
+
+    profiles = cfg.get('platform_profiles') or {}
+    for name, profile_entry in profiles.items():
+        ref_w, ref_h = _read_profile_reference_frame(config_dir, profile_entry or {})
+        if ref_w and ref_h and width == ref_w and height == ref_h:
+            return name
+
+    if width == 720 and height == 1570:
+        return PLATFORM_MTK
+    if width == 1080 and height == 2364:
+        return PLATFORM_QUALCOMM
+
+    if video_path:
+        path_lower = video_path.lower().replace('\\', '/')
+        if any(token in path_lower for token in ('vivo', 'mtk', 'screenrecording_')):
+            return PLATFORM_MTK
+
+    return cfg.get('platform', PLATFORM_QUALCOMM)
+
+
+def load_platform_profile(
+    config_dir: Path,
+    cfg: dict,
+    platform: str,
+    base_cfg: Optional[dict] = None,
+) -> dict:
+    """读取并合并指定平台的 profile 配置。"""
+    profiles = cfg.get('platform_profiles') or {}
+    profile_entry = profiles.get(platform) or {}
+    merged: dict = {}
+    profile_path = profile_entry.get('profile_path')
+    if profile_path:
+        path = config_dir / profile_path
+        if not path.exists():
+            raise FileNotFoundError(f'平台 profile 不存在: {path}')
+        with open(path, encoding='utf-8') as f:
+            merged = yaml.safe_load(f) or {}
+    merged.update({k: v for k, v in profile_entry.items() if k != 'profile_path'})
+    if platform == PLATFORM_QUALCOMM:
+        source = base_cfg or cfg
+        for key in ('reference_frame', 'references', 't0'):
+            if key not in merged and key in source:
+                merged[key] = source[key]
+    return merged
+
+
 def parse_ffmpeg_out_time_seconds(line: str) -> Optional[float]:
     """解析 FFmpeg progress 输出中的 out_time"""
     if not line.startswith('out_time='):
@@ -390,11 +478,13 @@ class WhatsAppDetector:
         end_time: Optional[str] = None,
         video_path: Optional[str] = None,
         output_root: Optional[str] = None,
+        platform: Optional[str] = None,
     ):
         self.config_path = Path(config_path).resolve()
         self.config_dir = self.config_path.parent
         with open(self.config_path, 'r', encoding='utf-8') as f:
             self.cfg = yaml.safe_load(f)
+        self._default_cfg = copy.deepcopy(self.cfg)
 
         self.video_path = video_path or self.cfg['video']['path']
         self.sample_fps = self.cfg['sampling']['fps']
@@ -408,6 +498,11 @@ class WhatsAppDetector:
         if self.video_info.get('error') and self.video_info.get('duration_s') is None:
             print(f"[警告] 视频预读: {self.video_info['error']}")
 
+        self.platform = platform or guess_platform_from_video(
+            self.video_info, self.video_path, self.cfg, self.config_dir
+        )
+        self._apply_platform_profile(self.platform)
+
         self.time_range = resolve_analysis_time_range(
             start_time,
             end_time,
@@ -418,6 +513,11 @@ class WhatsAppDetector:
 
         # 加载参考图
         self._load_references()
+        video_w = self.video_info.get('width')
+        video_h = self.video_info.get('height')
+        if video_w and video_h:
+            self._adapt_to_video_size(int(video_h), int(video_w))
+        self._platform_engine = create_platform_engine(self, self.platform)
         self._print_startup_info()
 
         # 检测结果
@@ -456,6 +556,19 @@ class WhatsAppDetector:
         timestamp = datetime.now().strftime('%Y%m%d_%H%M%S')
         return self.output_root / f"{safe_stem}_{timestamp}"
 
+    def _apply_platform_profile(self, platform: str):
+        """加载平台 profile，Qualcomm / MTK 对称处理，参数完全独立。"""
+        if platform not in (PLATFORM_QUALCOMM, PLATFORM_MTK):
+            raise ValueError(f'未知平台: {platform}')
+        profile = load_platform_profile(
+            self.config_dir, self.cfg, platform, self._default_cfg
+        )
+        for key in ('reference_frame', 'references', 't0', 't4', 'timestamp'):
+            if key in profile:
+                self.cfg[key] = profile[key]
+        label = profile.get('label') or PLATFORM_LABELS.get(platform, platform)
+        print(f"[平台] {label}")
+
     def _load_references(self):
         """加载所有参考图和模板"""
         refs = self.cfg['references']
@@ -489,6 +602,15 @@ class WhatsAppDetector:
 
         t4_cfg = self.cfg.get('t4', {})
         self.t4_ssim_thresh = t4_cfg.get('ssim_threshold', 0.10)
+        self._fixed_arrow_roi_base = (
+            list(t4_cfg['arrow_roi']) if t4_cfg.get('arrow_roi') else None
+        )
+        self._fixed_arrow_roi = (
+            list(self._fixed_arrow_roi_base) if self._fixed_arrow_roi_base else None
+        )
+        self._arrow_match_threshold_value = float(
+            t4_cfg.get('arrow_match_threshold', 0.50 if self._fixed_arrow_roi_base else 0.70)
+        )
 
         ts_cfg = self.cfg.get('timestamp', {})
         self._ts_roi_base = list(ts_cfg['roi']) if ts_cfg.get('roi') else None
@@ -500,12 +622,20 @@ class WhatsAppDetector:
         self._t0_before_roi_base = self.t0_before_roi.copy()
         self._t0_after_roi_base = self.t0_after_roi.copy()
         self._arrow_template_base = self.arrow_template.copy()
+        self._arrow_template_bases = [
+            (self._arrow_template_base.copy(), self._ref_frame_w, self._ref_frame_h),
+        ]
+        self._arrow_templates = [self.arrow_template.copy()]
         self._rois_adapted = False
 
         print(f"[参考图加载完成]")
+        print(f"  平台: {PLATFORM_LABELS.get(self.platform, self.platform)}")
         print(f"  T0 before ROI: {self.t0_before_roi.shape}")
         print(f"  T0 after ROI:  {self.t0_after_roi.shape}")
         print(f"  T0 搜索区域：  {self.t0_search_roi}")
+        print(f"  箭头模板数量： {len(self._arrow_template_bases)}")
+        if self._fixed_arrow_roi:
+            print(f"  T4 固定箭头区： {self._fixed_arrow_roi}")
         print(f"  时间戳区域：   {self.ts_roi}")
 
     def _print_startup_info(self):
@@ -543,23 +673,30 @@ class WhatsAppDetector:
         if self._rois_adapted:
             return
         ref_w, ref_h = self._ref_frame_w, self._ref_frame_h
-        if fw == ref_w and fh == ref_h:
-            self._rois_adapted = True
-            return
-        sx, sy = fw / ref_w, fh / ref_h
-        print(
-            f"  视频分辨率 {fw}x{fh}，参考 {ref_w}x{ref_h}，"
-            f"缩放 ROI/模板 sx={sx:.3f} sy={sy:.3f}"
-        )
-        if self._t0_search_roi_base:
-            self.t0_search_roi = self._scale_roi_rect(self._t0_search_roi_base, sx, sy)
-        if self._ts_roi_base:
-            self.ts_roi = self._scale_roi_rect(self._ts_roi_base, sx, sy)
-        self.t0_before_roi = self._scale_image(self._t0_before_roi_base, sx, sy)
-        self.t0_after_roi = self._scale_image(self._t0_after_roi_base, sx, sy)
-        self.arrow_template = self._scale_image(self._arrow_template_base, sx, sy)
-        print(f"  T0 搜索区域(缩放后): {self.t0_search_roi}")
-        print(f"  时间戳区域(缩放后):   {self.ts_roi}")
+        if fw != ref_w or fh != ref_h:
+            sx, sy = fw / ref_w, fh / ref_h
+            print(
+                f"  视频分辨率 {fw}x{fh}，参考 {ref_w}x{ref_h}，"
+                f"缩放 ROI/模板 sx={sx:.3f} sy={sy:.3f}"
+            )
+            if self._t0_search_roi_base:
+                self.t0_search_roi = self._scale_roi_rect(self._t0_search_roi_base, sx, sy)
+            if self._ts_roi_base:
+                self.ts_roi = self._scale_roi_rect(self._ts_roi_base, sx, sy)
+            if self._fixed_arrow_roi_base:
+                self._fixed_arrow_roi = self._scale_roi_rect(self._fixed_arrow_roi_base, sx, sy)
+            self.t0_before_roi = self._scale_image(self._t0_before_roi_base, sx, sy)
+            self.t0_after_roi = self._scale_image(self._t0_after_roi_base, sx, sy)
+            self.arrow_template = self._scale_image(self._arrow_template_base, sx, sy)
+            print(f"  T0 搜索区域(缩放后): {self.t0_search_roi}")
+            print(f"  时间戳区域(缩放后):   {self.ts_roi}")
+
+        self._arrow_templates = []
+        for tmpl, arrow_ref_w, arrow_ref_h in self._arrow_template_bases:
+            tsx, tsy = fw / arrow_ref_w, fh / arrow_ref_h
+            self._arrow_templates.append(self._scale_image(tmpl, tsx, tsy))
+        if len(self._arrow_templates) > 1:
+            print(f"  箭头模板(缩放后):     {len(self._arrow_templates)} 个")
         self._rois_adapted = True
 
     def _extract_roi(self, frame, roi):
@@ -1131,71 +1268,21 @@ class WhatsAppDetector:
         mx, my = int(rw * margin), int(rh * margin)
         return (rx - mx) <= x <= (rx + rw + mx) and (ry - my) <= y <= (ry + rh + my)
 
+    def _is_solid_green_button(self, center_roi) -> bool:
+        """实心绿色发送/语音键：高饱和绿且中心非白。"""
+        if center_roi is None or center_roi.size == 0:
+            return False
+        hsv = cv2.cvtColor(center_roi, cv2.COLOR_BGR2HSV)
+        green_ratio = float(np.mean((hsv[:, :, 0] >= 35) & (hsv[:, :, 0] <= 95)
+                                    & (hsv[:, :, 1] >= 80) & (hsv[:, :, 2] >= 80)))
+        white_ratio = float(np.mean(cv2.cvtColor(center_roi, cv2.COLOR_BGR2GRAY) > 200))
+        return green_ratio > 0.45 and white_ratio < 0.25
+
     def _find_green_loading_spinner(self, frame, y_start: int, y_end: int, prev_frame=None, region_rect=None):
-        """在聊天区（可选限定 region_rect）搜索 WhatsApp 绿色圆形 loading 指示器"""
-        roi = frame[y_start:y_end, :]
-        if roi.size == 0:
-            return None
-
-        fh, fw = frame.shape[:2]
-        hsv = cv2.cvtColor(roi, cv2.COLOR_BGR2HSV)
-        # loading 圈半透明，饱和度偏低；放宽 S 下限
-        mask = cv2.inRange(hsv, (35, 18, 70), (95, 255, 255))
-        mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE,
-                                cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (5, 5)))
-        blur = cv2.GaussianBlur(mask, (9, 9), 2)
-
-        circles = cv2.HoughCircles(
-            blur, cv2.HOUGH_GRADIENT, dp=1.2, minDist=60,
-            param1=40, param2=15, minRadius=20, maxRadius=75,
+        """委托平台引擎：MTK / Qualcomm loading 圈检测逻辑独立。"""
+        return self._platform_engine.find_green_loading_spinner(
+            frame, y_start, y_end, prev_frame, region_rect
         )
-
-        best = None
-        best_score = -1.0
-        if circles is not None:
-            for x, y, r in circles[0]:
-                cx, cy_abs, radius = int(x), int(y) + y_start, int(r)
-                if radius < 28 or radius > 75:
-                    continue
-                if cy_abs < y_start + (y_end - y_start) * 0.15:
-                    continue
-                # loading 圈在图片中央，不在屏幕右侧
-                if cx < int(fw * 0.22) or cx > int(fw * 0.72):
-                    continue
-                # 排除底部输入栏的发送键 / 语音键绿色圆钮
-                if cy_abs > fh * 0.83:
-                    continue
-                if cx > int(fw * 0.78) and cy_abs > fh * 0.75:
-                    continue
-                if not self._point_in_rect(cx, cy_abs, region_rect):
-                    continue
-
-                motion = self._spinner_motion_score(frame, prev_frame, cx, cy_abs, radius)
-
-                # loading 圈中心有白色取消 X（与实心绿色发送按钮区分）
-                cr = max(radius // 2, 8)
-                cy1, cy2 = max(0, cy_abs - cr), min(fh, cy_abs + cr)
-                cx1, cx2 = max(0, cx - cr), min(fw, cx + cr)
-                center_roi = frame[cy1:cy2, cx1:cx2]
-                white_ratio = 0.0
-                if center_roi.size > 0:
-                    white_ratio = float(np.mean(cv2.cvtColor(center_roi, cv2.COLOR_BGR2GRAY) > 200))
-                if white_ratio < 0.06 or white_ratio > 0.35:
-                    continue
-
-                y_norm = (cy_abs - y_start) / max(y_end - y_start, 1)
-                if y_norm < 0.30:
-                    continue
-
-                radius_bonus = 1.0 if 30 <= radius <= 60 else 0.3
-                score = (cy_abs / max(y_end, 1)) * 3.0 + motion * 2.0 + white_ratio * 2.0 + radius_bonus
-                if score > best_score:
-                    best_score = score
-                    best = (cx, cy_abs, radius)
-
-        if best is not None:
-            return best
-        return None
 
     def _find_image_rect_from_spinner(self, frame, spinner_cx: int, spinner_cy: int,
                                       y_start: int, y_end: int, fh: int, fw: int):
@@ -1245,34 +1332,10 @@ class WhatsAppDetector:
 
     def _normalize_img_rect(self, img_rect, spinner_info, frame, prev_frame,
                             y_start: int, y_end: int, fh: int, fw: int):
-        """仅当上沿过高（覆盖多条消息）时，改用 Canny 或圈心估算单气泡"""
-        if img_rect is None:
-            return img_rect
-        ix, iy, iw, ih = img_rect
-        if spinner_info is not None:
-            _, scy, _ = spinner_info
-            oversized = iy < fh * 0.25 or iy < scy - ih * 0.55
-        else:
-            oversized = iy < fh * 0.25 and ih > fh * 0.35
-        if not oversized:
-            return img_rect
-
-        canny_rect, score = self._find_image_rect_canny(
-            frame, prev_frame, y_start, y_end, fh, fw
+        """委托平台引擎：MTK / Qualcomm 气泡矩形修正逻辑独立。"""
+        return self._platform_engine.normalize_img_rect(
+            img_rect, spinner_info, frame, prev_frame, y_start, y_end, fh, fw
         )
-        if canny_rect is not None and score > 0.1:
-            cy = canny_rect[1] + canny_rect[3] // 2
-            if spinner_info is None or cy >= spinner_info[1] - 100:
-                return canny_rect
-
-        if spinner_info is not None:
-            scx, scy, _ = spinner_info
-            est_w = min(int(fw * 0.55), fw)
-            est_h = min(int(est_w * 0.85), int(fh * 0.30))
-            eix = max(0, min(scx - est_w // 2, fw - est_w))
-            eiy = max(y_start, min(scy - est_h // 2, y_end - est_h))
-            return (eix, eiy, est_w, est_h)
-        return img_rect
 
     def _find_image_rect_canny(self, frame, prev_frame, y_start: int, y_end: int, fh: int, fw: int):
         """全聊天区 Canny 找大图轮廓（兼容旧视频全屏预览场景）"""
@@ -1322,32 +1385,6 @@ class WhatsAppDetector:
         diff = cv2.absdiff(frame[y1:y2, x1:x2], prev_frame[y1:y2, x1:x2])
         return float(np.max(cv2.cvtColor(diff, cv2.COLOR_BGR2GRAY))) / 255.0
 
-    def _is_suspicious_early_arrow(self, frame, prev_frame, fh: int, fw: int,
-                                   center_score: float,
-                                   arrow_match_score: float) -> bool:
-        """箭头已高分匹配但 loading 圈仍在且转圈几乎静止 → 常见误检（如第 10 轮）"""
-        if arrow_match_score <= 0.75:
-            return False
-        if center_score > 0.05:
-            return False
-        spinner_pos = getattr(self, '_t4_spinner_pos', None)
-        if spinner_pos is None:
-            return False
-        img_rect = getattr(self, '_t4_img_rect', None)
-        if img_rect is not None and img_rect[1] > fh * 0.40:
-            # 图片在聊天区下半部：正常发送场景，不做可疑判定
-            return False
-        y_start, y_end = self._chat_search_bounds(fh)
-        scx, scy, sr = spinner_pos
-        pad = max(sr + 12, 28)
-        rx = max(0, scx - pad)
-        ry = max(y_start, scy - pad)
-        rw = min(fw - rx, pad * 2)
-        rh = min(y_end - ry, pad * 2)
-        return self._find_green_loading_spinner(
-            frame, y_start, y_end, prev_frame, region_rect=(rx, ry, rw, rh)
-        ) is not None
-
     def _is_message_pending(self, frame, img_rect) -> bool:
         """气泡右下角仍为时钟（发送中）；仅作辅助信号，不阻塞 T4 确认"""
         if frame is None or img_rect is None:
@@ -1367,35 +1404,164 @@ class WhatsAppDetector:
 
     def _arrow_search_bounds(self, ix: int, iy: int, iw: int, ih: int,
                              fh: int, fw: int) -> tuple[int, int, int, int]:
-        """箭头搜索区域：气泡左缘中下段（避免上一条消息箭头）"""
-        x_start = max(0, ix - int(iw * 0.45))
-        x_end = max(0, ix - int(iw * 0.02))
-        y_start = max(0, iy + int(ih * 0.25))
-        y_end = min(fh, iy + int(ih * 0.92))
-        return x_start, x_end, y_start, y_end
+        return self._platform_engine.arrow_search_bounds(ix, iy, iw, ih, fh, fw)
 
-    def _measure_arrow_match(self, frame, ix: int, iy: int, iw: int, ih: int,
-                             fh: int, fw: int) -> float:
-        """在收紧后的搜索区内做箭头模板匹配"""
-        if frame is None or self.arrow_template is None:
+    def _score_arrow_template(self, region, template) -> float:
+        if region.size == 0 or template is None:
+            return 0.0
+        arrow_match_score = self._template_match(region, template)
+        if arrow_match_score <= 0.70:
+            return arrow_match_score
+        result = cv2.matchTemplate(region, template, cv2.TM_CCOEFF_NORMED)
+        _, max_val, _, max_loc = cv2.minMaxLoc(result)
+        if max_val <= 0.70:
+            return arrow_match_score
+        th, tw = template.shape[:2]
+        match_region = region[max_loc[1]:max_loc[1] + th, max_loc[0]:max_loc[0] + tw]
+        if match_region.size == 0:
+            return arrow_match_score
+        b, g, r = cv2.mean(match_region)[:3]
+        is_pink = r > 240 and r > g + 30 and r > b + 20
+        is_solid_white = r > 248 and g > 248 and b > 248
+        if is_pink or is_solid_white:
+            return 0.0
+        return arrow_match_score
+
+    def _arrow_match_threshold(self) -> float:
+        """MTK 使用 profile 阈值；Qualcomm 固定 0.70。"""
+        if self.platform == PLATFORM_MTK and self._fixed_arrow_roi is not None:
+            return self._arrow_match_threshold_value
+        return 0.70
+
+    def _measure_fixed_arrow_match(self, frame) -> float:
+        """MTK 等平台：在标定固定 ROI 内匹配主箭头模板。"""
+        if frame is None or self._fixed_arrow_roi is None or self.arrow_template is None:
+            return 0.0
+        region = self._extract_roi(frame, self._fixed_arrow_roi)
+        if region is None:
+            return 0.0
+        return self._score_arrow_template(region, self.arrow_template)
+
+    def _measure_bubble_arrow_match(self, frame, ix: int, iy: int, iw: int, ih: int,
+                                    fh: int, fw: int) -> float:
+        """仅在气泡相对搜索区内做箭头模板匹配。"""
+        if frame is None or not self._arrow_templates:
             return 0.0
         x1, x2, y1, y2 = self._arrow_search_bounds(ix, iy, iw, ih, fh, fw)
         region = frame[y1:y2, x1:x2]
         if region.size == 0:
             return 0.0
-        arrow_match_score = self._template_match(region, self.arrow_template)
-        if arrow_match_score > 0.70:
-            result = cv2.matchTemplate(region, self.arrow_template, cv2.TM_CCOEFF_NORMED)
-            _, max_val, _, max_loc = cv2.minMaxLoc(result)
-            if max_val > 0.70:
-                th, tw = self.arrow_template.shape[:2]
-                match_region = region[max_loc[1]:max_loc[1] + th, max_loc[0]:max_loc[0] + tw]
-                b, g, r = cv2.mean(match_region)[:3]
-                is_pink = r > 240 and r > g + 30 and r > b + 20
-                is_solid_white = r > 248 and g > 248 and b > 248
-                if is_pink or is_solid_white:
-                    return 0.0
-        return arrow_match_score
+        best = 0.0
+        for template in self._arrow_templates:
+            best = max(best, self._score_arrow_template(region, template))
+        return best
+
+    def _measure_arrow_match(self, frame, ix: int, iy: int, iw: int, ih: int,
+                             fh: int, fw: int) -> float:
+        """固定 ROI + 气泡搜索区取最高分。"""
+        if frame is None or not self._arrow_templates:
+            return 0.0
+        fixed = self._measure_fixed_arrow_match(frame)
+        bubble = self._measure_bubble_arrow_match(frame, ix, iy, iw, ih, fh, fw)
+        return max(fixed, bubble)
+
+    def _append_score_history(self, attr: str, score: float, max_len: int = 10) -> None:
+        history = getattr(self, attr, [])
+        history.append(score)
+        if len(history) > max_len:
+            history.pop(0)
+        setattr(self, attr, history)
+
+    def _is_score_sustained(self, attr: str, min_frames: int = 2,
+                            min_score: Optional[float] = None) -> bool:
+        history = getattr(self, attr, [])
+        if len(history) < min_frames:
+            return False
+        threshold = min_score if min_score is not None else self._arrow_match_threshold()
+        return all(score > threshold for score in history[-min_frames:])
+
+    def _compute_t4_center_score(
+        self, frame, prev_frame, ix: int, iy: int, iw: int, ih: int, fh: int, fw: int,
+        prefer_image_center: bool = False,
+    ) -> float:
+        if (not prefer_image_center
+                and hasattr(self, '_t4_spinner_pos') and self._t4_spinner_pos is not None):
+            scx, scy, sr = self._t4_spinner_pos
+            return self._spinner_motion_score(frame, prev_frame, scx, scy, sr)
+        center_x = ix + iw // 2
+        center_y = iy + ih // 2
+        center_size = min(iw, ih) // 4
+        center_x1 = max(0, center_x - center_size)
+        center_x2 = min(fw, center_x + center_size)
+        center_y1 = max(0, center_y - center_size)
+        center_y2 = min(fh, center_y + center_size)
+        center_curr = frame[center_y1:center_y2, center_x1:center_x2]
+        center_prev = prev_frame[center_y1:center_y2, center_x1:center_x2]
+        center_diff = cv2.absdiff(center_curr, center_prev)
+        return float(np.max(cv2.cvtColor(center_diff, cv2.COLOR_BGR2GRAY))) / 255.0
+
+    def _append_center_history(self, center_score: float) -> None:
+        if not hasattr(self, '_center_history'):
+            self._center_history = []
+        self._center_history.append(center_score)
+        if len(self._center_history) > 10:
+            self._center_history.pop(0)
+
+    def _reset_t4_arrow_first_seen_if_suspicious(
+        self, suspicious: bool, clear_histories: bool = False,
+    ) -> None:
+        if not suspicious or not hasattr(self, '_t4_arrow_first_seen'):
+            return
+        del self._t4_arrow_first_seen
+        if hasattr(self, '_t4_before_frame'):
+            del self._t4_before_frame
+        if hasattr(self, '_t4_after_frame'):
+            del self._t4_after_frame
+        if clear_histories:
+            self._bubble_history = []
+            self._fixed_history = []
+            self._arrow_gate_history = []
+
+    def _build_t4_event_payload(
+        self, frames, arrow_match_score: float, bubble_score: float, fixed_score: float,
+        center_score: float, pending: bool, log_arrow_score: float,
+    ) -> dict:
+        before_frame = self._t4_before_frame
+        after_frame = self._t4_after_frame
+        confidence = max(bubble_score, fixed_score)
+        if not pending:
+            confidence = min(1.0, confidence + 0.03)
+        pending_note = 'sent' if not pending else 'sending'
+
+        before_ocr = self.read_timestamp(frames[before_frame]) if (
+            frames and before_frame >= 0 and before_frame < len(frames)
+        ) else "N/A"
+        after_ocr = self.read_timestamp(frames[after_frame]) if (
+            frames and after_frame >= 0 and after_frame < len(frames)
+        ) else "N/A"
+        before_ocr = before_ocr or "N/A"
+        after_ocr = after_ocr or "N/A"
+
+        del self._t4_arrow_first_seen
+        del self._t4_before_frame
+        del self._t4_after_frame
+
+        return {
+            'event_type': 'T4',
+            'frame_index': after_frame,
+            'frame_file': f'frame_{after_frame:06d}.jpg',
+            'timestamp_str': f"{before_ocr} ~ {after_ocr}",
+            'confidence': confidence,
+            'details': (
+                f'img={self._t4_img_rect}, arrow_match={log_arrow_score:.3f}, '
+                f'fixed={fixed_score:.3f}, center={center_score:.3f}, '
+                f'status={pending_note}'
+            ),
+            'before_ocr': before_ocr,
+            'after_ocr': after_ocr,
+            'before_frame': before_frame,
+            'after_frame': after_frame,
+        }
 
     def detect_t4(self, frame, prev_frame, frame_index, frames=None):
         """
@@ -1524,13 +1690,33 @@ class WhatsAppDetector:
                         )
 
             if img_rect is None:
-                if len(self._diff_history) <= 30:
-                    print(f"    [T4] 帧{frame_index}: WAIT_IMAGE_LOAD - 未找到 loading 圈或图片")
+                load_wait = getattr(self, '_t4_load_wait_frames', 0) + 1
+                self._t4_load_wait_frames = load_wait
+                fallback = self._platform_engine.try_fallback_image_rect(
+                    frame, prev_frame, load_wait, fh, fw,
+                )
+                if fallback is not None:
+                    img_rect = fallback
+                    self._t4_spinner_seen = True
+                    if len(self._diff_history) <= 30:
+                        print(
+                            f"    [T4] 帧{frame_index}: fallback 定位图片 img={img_rect} "
+                            f"(wait={load_wait})"
+                        )
+                else:
+                    if len(self._diff_history) <= 30:
+                        print(f"    [T4] 帧{frame_index}: WAIT_IMAGE_LOAD - 未找到 loading 圈或图片")
+                    return None
+            else:
+                self._t4_load_wait_frames = 0
+
+            if img_rect is None:
                 return None
 
             if not self._t4_image_found:
                 self._t4_image_found = True
                 self._t4_img_rect = img_rect
+                self._t4_img_found_frame = frame_index
                 print(f"    [T4] 帧{frame_index}: 定位图片 img={img_rect}")
 
             if len(self._diff_history) <= 30:
@@ -1539,121 +1725,33 @@ class WhatsAppDetector:
                     f"spinner_seen={self._t4_spinner_seen}"
                 )
 
-            if self._t4_spinner_seen:
+            if self._platform_engine.should_advance_to_wait_arrow(
+                frame, prev_frame, frame_index, fh, fw,
+            ):
                 self._t4_state = 'WAIT_ARROW'
-                print(f"    [T4] 帧{frame_index}: loading 圈已确认，等待箭头...")
+                self._t4_wait_arrow_entered = frame_index
+                self._platform_engine.prepare_wait_arrow()
+                reason = 'loading 圈已确认' if self._t4_spinner_seen else '图片区已稳定(无 spinner fallback)'
+                print(f"    [T4] 帧{frame_index}: {reason}，等待箭头...")
             return None
 
-        # === 状态 3: 等待灰色箭头出现 ===
+        # === 状态 3: 等待灰色箭头出现（平台引擎独立实现）===
         if self._t4_state == 'WAIT_ARROW':
-            ix, iy, iw, ih = self._t4_img_rect
-
-            arrow_match_score = self._measure_arrow_match(frame, ix, iy, iw, ih, fh, fw)
-            prev_arrow_score = self._measure_arrow_match(
-                prev_frame, ix, iy, iw, ih, fh, fw
-            ) if prev_frame is not None else 0.0
-
-            # 检测 loading 圈是否消失（优先用 loading 圈位置，否则用图片中心）
-            if hasattr(self, '_t4_spinner_pos') and self._t4_spinner_pos is not None:
-                scx, scy, sr = self._t4_spinner_pos
-                center_score = self._spinner_motion_score(frame, prev_frame, scx, scy, sr)
-            else:
-                center_x = ix + iw // 2
-                center_y = iy + ih // 2
-                center_size = min(iw, ih) // 4
-                center_x1 = max(0, center_x - center_size)
-                center_x2 = min(fw, center_x + center_size)
-                center_y1 = max(0, center_y - center_size)
-                center_y2 = min(fh, center_y + center_size)
-                center_curr = frame[center_y1:center_y2, center_x1:center_x2]
-                center_prev = prev_frame[center_y1:center_y2, center_x1:center_x2]
-                center_diff = cv2.absdiff(center_curr, center_prev)
-                center_score = np.max(cv2.cvtColor(center_diff, cv2.COLOR_BGR2GRAY)) / 255.0
-
-            # 记录中心分数历史
-            if not hasattr(self, '_center_history'):
-                self._center_history = []
-            self._center_history.append(center_score)
-            if len(self._center_history) > 10:
-                self._center_history.pop(0)
-
-            pending = self._is_message_pending(frame, self._t4_img_rect)
-
-            suspicious = self._is_suspicious_early_arrow(
-                frame, prev_frame, fh, fw, center_score, arrow_match_score
+            payload = self._platform_engine.process_wait_arrow(
+                frame, prev_frame, frame_index, frames, fh, fw
             )
-            if suspicious and hasattr(self, '_t4_arrow_first_seen'):
-                del self._t4_arrow_first_seen
-                if hasattr(self, '_t4_before_frame'):
-                    del self._t4_before_frame
-                if hasattr(self, '_t4_after_frame'):
-                    del self._t4_after_frame
+            if payload is None:
+                return None
 
-            # 记录箭头首次出现（相邻 before/after，与 T0 一致）
-            if not hasattr(self, '_t4_arrow_first_seen'):
-                self._t4_arrow_first_seen = None
-            if (arrow_match_score > 0.70 and self._t4_arrow_first_seen is None
-                    and not suspicious):
-                self._t4_arrow_first_seen = frame_index
-                self._t4_before_frame = frame_index - 1
-                self._t4_after_frame = frame_index
-                print(
-                    f"    [T4] 帧{frame_index}: 箭头首次出现 "
-                    f"(before={frame_index-1}, after={frame_index}, "
-                    f"prev_arrow={prev_arrow_score:.3f})"
-                )
+            self._waiting_t4 = False
+            self._diff_history = []
+            self._t4_state = 'IDLE'
+            self._center_history = []
 
-            if len(self._diff_history) <= 30:
-                print(
-                    f"    [T4] 帧{frame_index}: arrow_match={arrow_match_score:.3f}, "
-                    f"prev_arrow={prev_arrow_score:.3f}, center={center_score:.3f}, "
-                    f"center_stable={self._is_center_stable()}, suspicious={suspicious}, "
-                    f"pending={pending}"
-                )
-
-            # 箭头出现 + 转圈消失 = T4；pending（对勾已出现）仅提升置信度
-            if (arrow_match_score > 0.70 and self._is_center_stable()
-                    and self._t4_arrow_first_seen is not None
-                    and not suspicious):
-                self._waiting_t4 = False
-                self._diff_history = []
-                self._t4_state = 'IDLE'
-                self._center_history = []
-
-                before_frame = self._t4_before_frame
-                after_frame = self._t4_after_frame
-
-                confidence = arrow_match_score
-                if not pending:
-                    confidence = min(1.0, arrow_match_score + 0.03)
-                pending_note = 'sent' if not pending else 'sending'
-
-                before_ocr = self.read_timestamp(frames[before_frame]) if before_frame >= 0 and before_frame < len(frames) else "N/A"
-                after_ocr = self.read_timestamp(frames[after_frame]) if after_frame >= 0 and after_frame < len(frames) else "N/A"
-                before_ocr = before_ocr or "N/A"
-                after_ocr = after_ocr or "N/A"
-                timestamp = f"{before_ocr} ~ {after_ocr}"
-
-                del self._t4_arrow_first_seen
-                del self._t4_before_frame
-                del self._t4_after_frame
-
-                return Event(
-                    round_num=self._round,
-                    event_type='T4',
-                    frame_index=after_frame,
-                    frame_file=f'frame_{after_frame:06d}.jpg',
-                    timestamp_str=timestamp,
-                    confidence=confidence,
-                    details=(
-                        f'img={self._t4_img_rect}, arrow_match={arrow_match_score:.3f}, '
-                        f'center={center_score:.3f}, status={pending_note}'
-                    ),
-                    before_ocr=before_ocr,
-                    after_ocr=after_ocr,
-                    before_frame=before_frame,
-                    after_frame=after_frame
-                )
+            return Event(
+                round_num=self._round,
+                **payload,
+            )
         return None
 
     def _is_center_stable(self, threshold=0.1, min_frames=3):
@@ -1762,9 +1860,9 @@ class WhatsAppDetector:
         # ========== 阶段 2: 对每个 T0 找 T4 ==========
         print(f"\n[阶段 2] 逐个检测 T4...")
 
-        # 步进式搜索窗口：3s→2s→3s→2s = 10s
-        step_sizes = [3, 2, 3, 2]  # 秒
+        step_sizes = self._platform_engine.t4_search_step_sizes()
         step_frames_list = [int(s * self.sample_fps) for s in step_sizes]
+        total_search_s = sum(step_sizes)
 
         for round_idx, (t0_frame_idx, t0_event) in enumerate(t0_events):
             round_num = round_idx + 1
@@ -1777,6 +1875,23 @@ class WhatsAppDetector:
             cv2.imwrite(str(debug_dir / f'round{round_num}_t0_after.jpg'), frames[t0_frame_idx])
 
             print(f"\n  --- 轮次 {round_num} (T0 @ 帧 {t0_frame_idx}) ---")
+
+            if self._platform_engine.should_skip_t4_search(t0_event):
+                print(f"    [T4] 跳过低置信 T0 (confidence={t0_event.confidence:.3f})")
+                self.events.append(Event(
+                    round_num=round_num,
+                    event_type='T4',
+                    frame_index=-1,
+                    frame_file='N/A',
+                    timestamp_str='N/A',
+                    confidence=0.0,
+                    details='skipped_low_t0',
+                    before_ocr='N/A',
+                    after_ocr='N/A',
+                    before_frame=-1,
+                    after_frame=-1,
+                ))
+                continue
 
             # 初始化 T4 状态机
             self._waiting_t4 = True
@@ -1815,7 +1930,7 @@ class WhatsAppDetector:
                         if self._t4_current_step < len(step_sizes):
                             print(f"    [T4] 步骤 {self._t4_current_step}: 继续搜索 {step_sizes[self._t4_current_step]}s")
                         else:
-                            print(f"    [T4] 10s 内未检测到，标记为失败")
+                            print(f"    [T4] {total_search_s}s 内未检测到，标记为失败")
                             self.events.append(Event(
                                 round_num=round_num,
                                 event_type='T4',
@@ -1946,6 +2061,7 @@ def main():
     end_time = None
     video_path = None
     output_root = None
+    platform = None
 
     # 解析命令行参数
     args = sys.argv[1:]
@@ -1962,6 +2078,9 @@ def main():
             i += 2
         elif args[i] == '--output' and i + 1 < len(args):
             output_root = args[i + 1]
+            i += 2
+        elif args[i] == '--platform' and i + 1 < len(args):
+            platform = args[i + 1]
             i += 2
         elif args[i].endswith('.yaml') or args[i].endswith('.yml'):
             config_path = args[i]
@@ -1983,6 +2102,7 @@ def main():
             end_time,
             video_path=video_path,
             output_root=output_root,
+            platform=platform,
         )
     except (FileNotFoundError, ValueError) as exc:
         print(f"初始化失败: {exc}")
